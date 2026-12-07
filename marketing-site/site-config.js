@@ -1,1 +1,2 @@
 window.PREMADESK_CONTACT_EMAIL = '';
+window.PREMADESK_DASHBOARD_URL = '';

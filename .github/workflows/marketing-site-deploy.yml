@@ -24,6 +24,7 @@ jobs:
       - uses: actions/checkout@v4
       - name: Prepare static website
         env:
+          DASHBOARD_URL: ${{ vars.MARKETING_DASHBOARD_URL }}
           CONTACT_EMAIL: ${{ vars.MARKETING_CONTACT_EMAIL }}
         run: |
           mkdir marketing-dist
@@ -34,7 +35,10 @@ jobs:
           if (!/^[\w.+-]+@[a-z\d.-]+\.[a-z]{2,}$/i.test(email)) {
             throw new Error('Set MARKETING_CONTACT_EMAIL to the public demo-request email address.');
           }
-          fs.writeFileSync('marketing-dist/site-config.js', 'window.PREMADESK_CONTACT_EMAIL = ' + JSON.stringify(email) + ';\n');
+          const dashboardUrl = (process.env.DASHBOARD_URL || '').trim();
+          fs.writeFileSync('marketing-dist/site-config.js',
+            'window.PREMADESK_CONTACT_EMAIL = ' + JSON.stringify(email) + ';\n' +
+            'window.PREMADESK_DASHBOARD_URL = ' + JSON.stringify(dashboardUrl) + ';\n');
           JS
       - name: Deploy marketing site
         uses: Azure/static-web-apps-deploy@v1

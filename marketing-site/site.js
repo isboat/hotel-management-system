@@ -25,6 +25,20 @@ document.addEventListener('keydown', event => {
 compact.addEventListener('change', () => setMenu(false));
 syncMenu();
 
+function configuredDashboardUrl() {
+  try {
+    const url = new URL(window.PREMADESK_DASHBOARD_URL);
+    if (url.protocol === 'https:' && !url.username && !url.password) return url.href;
+  } catch {
+    // An unset or malformed override keeps the link's default destination.
+  }
+}
+
+const dashboardUrl = configuredDashboardUrl();
+if (dashboardUrl) {
+  document.querySelector('#dashboard-login').href = dashboardUrl;
+}
+
 const form = document.querySelector('#demo-form');
 const requestButton = document.querySelector('#request-button');
 requestButton.disabled = false;

@@ -8,6 +8,10 @@ From the repository root, run `python3 -m http.server 8080 --directory marketing
 
 To test the contact form with an email client, temporarily set `window.PREMADESK_CONTACT_EMAIL` in `site-config.js` to a test inbox. With an empty address, the form downloads the request as a text draft. With an address, it opens an email draft for the visitor to review and send. The site does not collect or store submissions.
 
+## Configure the Login link
+
+The top menu opens `https://dashboard.premadesk.com/` by default. For local testing, set `window.PREMADESK_DASHBOARD_URL` in `site-config.js`. For Azure deployments, set the optional `MARKETING_DASHBOARD_URL` variable in the GitHub `marketing-production` environment and rerun the deployment workflow. The override must be an absolute HTTPS URL without embedded credentials. An empty or invalid value uses the default.
+
 ## Deploy to Azure Static Web Apps
 
 1. Create a separate Azure Static Web Apps resource for the marketing site. Choose **Other** as the deployment source to use the workflow already in this repository.
