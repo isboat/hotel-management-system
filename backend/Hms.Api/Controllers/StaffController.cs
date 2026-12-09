@@ -1,3 +1,4 @@
+using Hms.Api.Caching;
 using System.Data;
 using Hms.Api.Contracts;
 using Hms.Api.Data;
@@ -11,7 +12,7 @@ namespace Hms.Api.Controllers;
 
 [ApiController, Authorize]
 [Route("api/v1/properties/{hotelId:guid}/staff")]
-public sealed class StaffController(HotelDatabase database, TenantAccess access, IPasswordHasher<Staff> hasher) : ControllerBase
+public sealed class StaffController(HotelDatabase database, TenantAccess access, IPasswordHasher<Staff> hasher, DirectoryCache cache) : ControllerBase
 {
     private async Task<bool> CanManage(Guid hotelId, string role) => role switch
     {
@@ -25,11 +26,11 @@ public sealed class StaffController(HotelDatabase database, TenantAccess access,
     public async Task<IActionResult> List(Guid hotelId)
     {
         if (!await access.Allows(User, hotelId, "Manager", "Administrator")) return Forbid();
-        return Ok(await (from member in database.Memberships
+        return Ok(await cache.ReadAsync(DirectoryRegion.Staff(hotelId), () => (from member in database.Memberships
             join staff in database.Staff on member.StaffId equals staff.Id
             where member.HotelId == hotelId
             orderby staff.Name
-            select new { staff.Id, staff.Name, staff.Email, member.Role, member.Active }).ToListAsync());
+            select new { staff.Id, staff.Name, staff.Email, member.Role, member.Active }).ToListAsync()));
     }
 
     [HttpPost]
@@ -60,6 +61,7 @@ public sealed class StaffController(HotelDatabase database, TenantAccess access,
         database.Memberships.Add(new Membership(hotelId, staff.Id, input.Role));
         try { await database.SaveChangesAsync(); }
         catch (DbUpdateException) { return Conflict("Account changed concurrently."); }
+        InvalidateStaff(hotelId);
         return Ok(new { staff.Id, staff.Name, staff.Email, input.Role });
     }
 
@@ -82,6 +84,7 @@ public sealed class StaffController(HotelDatabase database, TenantAccess access,
         database.Entry(member).CurrentValues.SetValues(member with { Role = input.Role });
         await database.SaveChangesAsync();
         await transaction.CommitAsync();
+        InvalidateStaff(hotelId);
         return NoContent();
     }
 
@@ -94,6 +97,7 @@ public sealed class StaffController(HotelDatabase database, TenantAccess access,
         if (input.Status is not ("Active" or "Suspended")) return BadRequest();
         await database.Memberships.Where(row => row.HotelId == hotelId && row.StaffId == staffId)
             .ExecuteUpdateAsync(set => set.SetProperty(row => row.Active, input.Status == "Active"));
+        InvalidateStaff(hotelId);
         return NoContent();
     }
 
@@ -105,6 +109,7 @@ public sealed class StaffController(HotelDatabase database, TenantAccess access,
         if (member is null || !await CanManage(hotelId, member.Role)) return Forbid();
         database.Memberships.Remove(member);
         await database.SaveChangesAsync();
+        InvalidateStaff(hotelId);
         return NoContent();
     }
 
@@ -117,5 +122,11 @@ public sealed class StaffController(HotelDatabase database, TenantAccess access,
             await database.Memberships.AnyAsync(row => row.StaffId == staffId && row.HotelId != hotelId))
             return Forbid();
         return Ok(new { code = await PasswordResetCodes.IssueAsync(database, staffId) });
+    }
+
+    private void InvalidateStaff(Guid hotelId)
+    {
+        cache.Invalidate(DirectoryRegion.Staff(hotelId));
+        cache.Invalidate(DirectoryRegion.PlatformUsers);
     }
 }

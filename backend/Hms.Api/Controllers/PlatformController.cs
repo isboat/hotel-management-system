@@ -1,3 +1,4 @@
+using Hms.Api.Caching;
 using System.Data;
 using Hms.Api.Contracts;
 using Hms.Api.Data;
@@ -10,7 +11,7 @@ namespace Hms.Api.Controllers;
 
 [ApiController, Authorize]
 [Route("api/v1/platform")]
-public sealed class PlatformController(HotelDatabase database) : ControllerBase
+public sealed class PlatformController(HotelDatabase database, DirectoryCache cache) : ControllerBase
 {
     private Task<bool> IsAdministrator() => database.Staff.AnyAsync(row => row.Id == TenantAccess.Actor(User) && row.IsSystemAdmin);
 
@@ -21,25 +22,26 @@ public sealed class PlatformController(HotelDatabase database) : ControllerBase
     {
         if (!await IsAdministrator()) return Forbid();
         if (offset < 0) return BadRequest("Offset must be zero or greater.");
-        var query = database.Staff.AsNoTracking();
-        if (!string.IsNullOrWhiteSpace(search))
+        var term = search?.Trim().ToUpperInvariant() ?? "";
+        return Ok(await cache.ReadAsync(DirectoryRegion.PlatformUsers, async () =>
         {
-            var term = search.Trim().ToUpperInvariant();
-            query = query.Where(user => user.Email.Contains(term) || user.Name.ToUpper().Contains(term));
-        }
-        const int pageSize = 50;
-        var users = await query.OrderBy(user => user.Name).ThenBy(user => user.Id)
-            .Skip(offset).Take(pageSize + 1)
-            .Select(user => new
-            {
-                user.Id, user.Name, user.Email, user.IsSystemAdmin,
-                Hotels = (from member in database.Memberships
-                          join hotel in database.Hotels on member.HotelId equals hotel.Id
-                          where member.StaffId == user.Id
-                          orderby hotel.Name, hotel.Id
-                          select new { hotel.Id, hotel.Name, member.Role, member.Active }).ToList()
-            }).ToListAsync();
-        return Ok(new { items = users.Take(pageSize), hasMore = users.Count > pageSize });
+            var query = database.Staff.AsNoTracking();
+            if (term.Length > 0)
+                query = query.Where(user => user.Email.Contains(term) || user.Name.ToUpper().Contains(term));
+            const int pageSize = 50;
+            var users = await query.OrderBy(user => user.Name).ThenBy(user => user.Id)
+                .Skip(offset).Take(pageSize + 1)
+                .Select(user => new
+                {
+                    user.Id, user.Name, user.Email, user.IsSystemAdmin,
+                    Hotels = (from member in database.Memberships
+                              join hotel in database.Hotels on member.HotelId equals hotel.Id
+                              where member.StaffId == user.Id
+                              orderby hotel.Name, hotel.Id
+                              select new { hotel.Id, hotel.Name, member.Role, member.Active }).ToList()
+                }).ToListAsync();
+            return new { items = users.Take(pageSize).ToArray(), hasMore = users.Count > pageSize };
+        }, term, offset));
     }
 
     /// <summary>Issues account-wide recovery for any user, regardless of hotel membership.</summary>
@@ -72,6 +74,8 @@ public sealed class PlatformController(HotelDatabase database) : ControllerBase
         var removed = await database.Memberships.Where(row => row.StaffId == staffId && row.HotelId == propertyId)
             .ExecuteDeleteAsync();
         if (removed == 0) return NotFound();
+        cache.Invalidate(DirectoryRegion.Staff(propertyId));
+        cache.Invalidate(DirectoryRegion.PlatformUsers);
         AuditActionAttribute.Describe(HttpContext, $"revoked {target.Name} ({target.Email.ToLowerInvariant()})’s access to {target.Hotel}");
         return NoContent();
     }
@@ -86,11 +90,15 @@ public sealed class PlatformController(HotelDatabase database) : ControllerBase
         var target = await database.Staff.AsNoTracking().SingleOrDefaultAsync(row => row.Id == staffId);
         if (target is null) return NotFound();
 
+        var hotelIds = await database.Memberships.Where(row => row.StaffId == staffId)
+            .Select(row => row.HotelId).ToListAsync();
         await database.PasswordResets.Where(row => row.StaffId == staffId).ExecuteDeleteAsync();
         await database.RefreshSessions.Where(row => row.StaffId == staffId).ExecuteDeleteAsync();
         // Memberships cascade with the account. Financial and audit records retain the original account ID.
         await database.Staff.Where(row => row.Id == staffId).ExecuteDeleteAsync();
         await transaction.CommitAsync();
+        foreach (var hotelId in hotelIds) cache.Invalidate(DirectoryRegion.Staff(hotelId));
+        cache.Invalidate(DirectoryRegion.PlatformUsers);
         AuditActionAttribute.Describe(HttpContext, $"deleted the account for {target.Name} ({target.Email.ToLowerInvariant()})");
         return NoContent();
     }
@@ -98,7 +106,10 @@ public sealed class PlatformController(HotelDatabase database) : ControllerBase
     [HttpGet("properties")]
     [AuditAction("viewed hotel tenants", "view hotel tenants")]
     public async Task<IActionResult> List() =>
-        await IsAdministrator() ? Ok(await database.Hotels.OrderBy(row => row.Name).ToListAsync()) : Forbid();
+        await IsAdministrator()
+            ? Ok(await cache.ReadAsync(DirectoryRegion.PlatformProperties,
+                () => database.Hotels.AsNoTracking().OrderBy(row => row.Name).ToListAsync()))
+            : Forbid();
 
     [HttpPost("properties")]
     [AuditAction("created a hotel tenant", "create a hotel tenant")]
@@ -108,6 +119,7 @@ public sealed class PlatformController(HotelDatabase database) : ControllerBase
         var hotel = input.ApplyTo(new Hotel(Guid.NewGuid(), input.Name));
         database.Hotels.Add(hotel);
         await database.SaveChangesAsync();
+        cache.Invalidate(DirectoryRegion.PlatformProperties);
         return Ok(hotel);
     }
 
@@ -120,6 +132,8 @@ public sealed class PlatformController(HotelDatabase database) : ControllerBase
         if (hotel is null) return NotFound();
         database.Entry(hotel).CurrentValues.SetValues(input.ApplyTo(hotel));
         await database.SaveChangesAsync();
+        cache.Invalidate(DirectoryRegion.PlatformProperties);
+        cache.Invalidate(DirectoryRegion.PlatformUsers);
         return NoContent();
     }
 
@@ -132,7 +146,9 @@ public sealed class PlatformController(HotelDatabase database) : ControllerBase
         var updated = await database.Hotels.Where(row => row.Id == hotelId).ExecuteUpdateAsync(set =>
             set.SetProperty(row => row.Suspended, input.Status == "Suspended")
                 .SetProperty(row => row.Archived, input.Status == "Archived"));
-        return updated == 0 ? NotFound() : NoContent();
+        if (updated == 0) return NotFound();
+        cache.Invalidate(DirectoryRegion.PlatformProperties);
+        return NoContent();
     }
 
     [HttpGet("audit")]

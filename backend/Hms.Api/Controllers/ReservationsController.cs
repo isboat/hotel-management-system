@@ -1,3 +1,4 @@
+using Hms.Api.Caching;
 using System.Data;
 using Hms.Api.Contracts;
 using Hms.Api.Data;
@@ -10,7 +11,7 @@ namespace Hms.Api.Controllers;
 
 [ApiController, Authorize]
 [Route("api/v1/properties/{hotelId:guid}")]
-public sealed class ReservationsController(HotelDatabase database, TenantAccess access) : ControllerBase
+public sealed class ReservationsController(HotelDatabase database, TenantAccess access, DirectoryCache cache) : ControllerBase
 {
     private Task<bool> CanOperate(Guid hotelId) => access.Allows(User, hotelId, "Manager", "FrontDesk", "Administrator");
 
@@ -55,6 +56,7 @@ public sealed class ReservationsController(HotelDatabase database, TenantAccess 
         if (room is null || room.Archived || room.OutOfService) return Conflict("Room is unavailable.");
         var guest = input.GuestId is Guid guestId ? await database.Guests.FindAsync(hotelId, guestId) : null;
         if (input.GuestId.HasValue && guest is null) return NotFound("Guest profile unavailable.");
+        var createdGuest = guest is null;
         if (guest is null)
         {
             guest = new GuestProfile(hotelId, Guid.NewGuid(), input.Guest.Trim(), null, null, null, false);
@@ -72,6 +74,7 @@ public sealed class ReservationsController(HotelDatabase database, TenantAccess 
             await transaction.CommitAsync();
         }
         catch (DbUpdateException) { return Conflict("Room is unavailable for one or more selected nights."); }
+        if (createdGuest) cache.Invalidate(DirectoryRegion.Guests(hotelId));
         AuditActionAttribute.Describe(HttpContext, $"assigned guest ({reservation.Guest}) to Room {room.Number}");
         return Ok(reservation);
     }
@@ -115,6 +118,7 @@ public sealed class ReservationsController(HotelDatabase database, TenantAccess 
         }
         await database.SaveChangesAsync();
         await transaction.CommitAsync();
+        if (input.Status == "CheckedOut") cache.Invalidate(DirectoryRegion.Rooms(hotelId));
         var action = input.Status switch
         {
             "CheckedIn" => $"checked guest ({stay.Guest}) in to Room {room!.Number}",
