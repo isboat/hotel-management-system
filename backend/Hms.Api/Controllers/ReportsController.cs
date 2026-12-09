@@ -3,12 +3,13 @@ using Hms.Api.Security;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Caching.Memory;
 
 namespace Hms.Api.Controllers;
 
 [ApiController, Authorize]
 [Route("api/v1/properties/{hotelId:guid}")]
-public sealed class ReportsController(HotelDatabase database, TenantAccess access) : ControllerBase
+public sealed class ReportsController(HotelDatabase database, TenantAccess access, IMemoryCache cache) : ControllerBase
 {
     [HttpGet("audit")]
     [AuditAction("viewed the audit log", "view the audit log")]
@@ -35,16 +36,22 @@ public sealed class ReportsController(HotelDatabase database, TenantAccess acces
     {
         if (!await access.Allows(User, hotelId, "Manager", "Administrator")) return Forbid();
         if (!StayRules.ValidDates(arrival, departure)) return BadRequest("Enter a reporting period of 1 to 365 nights.");
-        var sold = await (from night in database.RoomNights
-            join stay in database.Reservations
-                on new { night.HotelId, Id = night.ReservationId } equals new { stay.HotelId, stay.Id }
-            where night.HotelId == hotelId && night.Date >= arrival && night.Date < departure
-            select new { stay.Total, stay.Arrival, stay.Departure }).ToListAsync();
-        var available = await database.Rooms.CountAsync(row => row.HotelId == hotelId && !row.Archived && !row.OutOfService)
-            * (departure.DayNumber - arrival.DayNumber);
-        var revenue = sold.Sum(row => row.Total / (decimal)(row.Departure.DayNumber - row.Arrival.DayNumber));
-        return Ok(new { Sold = sold.Count, Available = available, Revenue = revenue,
-            Occupancy = available == 0 ? 0 : sold.Count * 100m / available,
-            Adr = sold.Count == 0 ? 0 : revenue / sold.Count, RevPar = available == 0 ? 0 : revenue / available });
+        var key = ("reports/occupancy", hotelId, arrival, departure);
+        var report = await cache.GetOrCreateAsync(key, async entry =>
+        {
+            entry.AbsoluteExpirationRelativeToNow = TimeSpan.FromSeconds(30);
+            var sold = await (from night in database.RoomNights
+                join stay in database.Reservations
+                    on new { night.HotelId, Id = night.ReservationId } equals new { stay.HotelId, stay.Id }
+                where night.HotelId == hotelId && night.Date >= arrival && night.Date < departure
+                select new { stay.Total, stay.Arrival, stay.Departure }).ToListAsync();
+            var available = await database.Rooms.CountAsync(row => row.HotelId == hotelId && !row.Archived && !row.OutOfService)
+                * (departure.DayNumber - arrival.DayNumber);
+            var revenue = sold.Sum(row => row.Total / (decimal)(row.Departure.DayNumber - row.Arrival.DayNumber));
+            return new { Sold = sold.Count, Available = available, Revenue = revenue,
+                Occupancy = available == 0 ? 0 : sold.Count * 100m / available,
+                Adr = sold.Count == 0 ? 0 : revenue / sold.Count, RevPar = available == 0 ? 0 : revenue / available };
+        });
+        return Ok(report);
     }
 }

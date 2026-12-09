@@ -67,8 +67,18 @@ public sealed class HotelApiTests
             Assert.Equal("000123", updated.GetProperty("idNumber").GetString());
             Assert.Equal(HttpStatusCode.Forbidden, (await staff.GetAsync($"/api/v1/properties/{other}/guests/{guestId}")).StatusCode);
             Assert.Equal(HttpStatusCode.Forbidden, (await staff.GetAsync($"/api/v1/properties/{other}/rooms")).StatusCode);
+            var reportUrl = $"{path}/reports/occupancy?arrival=2026-12-03&departure=2026-12-04";
+            var initialReport = await Read(await staff.GetAsync(reportUrl));
+            Assert.Equal(0, initialReport.GetProperty("available").GetInt32());
+            Assert.Equal(HttpStatusCode.Forbidden, (await staff.GetAsync(
+                $"/api/v1/properties/{other}/reports/occupancy?arrival=2026-12-03&departure=2026-12-04")).StatusCode);
             var room = await Read(await staff.PostAsJsonAsync($"{path}/rooms", new { number = "101", type = "Double", capacity = 2, rate = 35000, description = "  Garden view  " }));
             Assert.Equal("Garden view", room.GetProperty("description").GetString());
+            var cachedReport = await Read(await staff.GetAsync(reportUrl));
+            Assert.Equal(0, cachedReport.GetProperty("available").GetInt32());
+            var nextDayReport = await Read(await staff.GetAsync(
+                $"{path}/reports/occupancy?arrival=2026-12-04&departure=2026-12-05"));
+            Assert.Equal(1, nextDayReport.GetProperty("available").GetInt32());
             var roomId = room.GetProperty("id").GetString();
             Assert.Equal(HttpStatusCode.NoContent, (await staff.PutAsJsonAsync($"{path}/rooms/{roomId}",
                 new { number = "101", type = "Double", capacity = 2, rate = 35000, description = "Garden view and balcony" })).StatusCode);

@@ -26,6 +26,7 @@ builder.Services.AddSingleton(services =>
         throw new InvalidOperationException("Jwt__Key must contain at least 32 bytes.");
     return new SymmetricSecurityKey(Encoding.UTF8.GetBytes(signingKey));
 });
+builder.Services.AddMemoryCache();
 builder.Services.AddScoped<TenantAccess>();
 builder.Services.AddScoped<SessionTokens>();
 builder.Services.AddScoped<IPasswordHasher<Staff>, PasswordHasher<Staff>>();
