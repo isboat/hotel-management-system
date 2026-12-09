@@ -1,6 +1,7 @@
 using System.Security.Claims;
 using System.Text;
 using System.Threading.RateLimiting;
+using Hms.Api.Caching;
 using Hms.Api.Data;
 using Hms.Api.Security;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
@@ -27,6 +28,7 @@ builder.Services.AddSingleton(services =>
     return new SymmetricSecurityKey(Encoding.UTF8.GetBytes(signingKey));
 });
 builder.Services.AddMemoryCache();
+builder.Services.AddSingleton<DirectoryCache>();
 builder.Services.AddScoped<TenantAccess>();
 builder.Services.AddScoped<SessionTokens>();
 builder.Services.AddScoped<IPasswordHasher<Staff>, PasswordHasher<Staff>>();

@@ -35,6 +35,9 @@ public sealed class HotelApiTests
             using var staff = factory.CreateClient();
             Assert.Equal(HttpStatusCode.Unauthorized, (await staff.GetAsync("/api/v1/auth/properties")).StatusCode);
             await SignIn(platform, "platform@example.test", password);
+            Assert.Empty((await Read(await platform.GetAsync("/api/v1/platform/properties"))).EnumerateArray());
+            const string adminSearch = "/api/v1/platform/users?search=admin%40example.test";
+            Assert.Empty((await Read(await platform.GetAsync(adminSearch))).GetProperty("items").EnumerateArray());
             var hotel = await CreateHotel(platform, "Accra Lodge");
             var other = await CreateHotel(platform, "Kumasi Lodge");
             var detailsUpdate = new { name = "Accra Lodge", telephone = "+233 24 123 4567", description = "A small guest house", address = "12 High Street, Accra" };
@@ -46,6 +49,10 @@ public sealed class HotelApiTests
             Assert.Equal(detailsUpdate.address, updatedHotel.GetProperty("address").GetString());
             Assert.Equal(HttpStatusCode.OK, (await platform.PostAsJsonAsync($"/api/v1/platform/properties/{hotel}/administrator",
                 new { email = "admin@example.test", name = "Property Admin", role = "Administrator", password })).StatusCode);
+            Assert.Single((await Read(await platform.GetAsync(adminSearch))).GetProperty("items").EnumerateArray());
+            Assert.Empty((await Read(await platform.GetAsync(adminSearch + "&offset=1"))).GetProperty("items").EnumerateArray());
+            Assert.Single((await Read(await platform.GetAsync(adminSearch))).GetProperty("items").EnumerateArray());
+
             var session = await SignIn(staff, "admin@example.test", password);
             var refresh = new { refreshToken = session.GetProperty("refreshToken").GetString() };
             var rotated = await Read(await staff.PostAsJsonAsync("/api/v1/auth/refresh", refresh));
@@ -55,10 +62,22 @@ public sealed class HotelApiTests
             Assert.Equal(HttpStatusCode.Forbidden, (await staff.PutAsJsonAsync($"/api/v1/platform/properties/{hotel}", detailsUpdate)).StatusCode);
             Assert.Equal(HttpStatusCode.NotFound, (await staff.PutAsJsonAsync($"{path}/details", detailsUpdate)).StatusCode);
             Assert.Equal(HttpStatusCode.Forbidden, (await staff.PostAsJsonAsync("/api/v1/platform/properties", new { name = "Denied" })).StatusCode);
+            Assert.Empty((await Read(await staff.GetAsync($"{path}/guests"))).EnumerateArray());
+            Assert.Empty((await Read(await staff.GetAsync($"{path}/guests?search=Smith"))).EnumerateArray());
+            var staffListUrl = $"{path}/staff";
+            Assert.Single((await Read(await staff.GetAsync(staffListUrl))).EnumerateArray());
+            var newStaff = await Read(await staff.PostAsJsonAsync(staffListUrl,
+                new { email = "cache-test@example.test", name = "Cache Test", role = "FrontDesk", password }));
+            Assert.Equal(2, (await Read(await staff.GetAsync(staffListUrl))).GetArrayLength());
+            Assert.Equal(HttpStatusCode.NoContent, (await staff.DeleteAsync($"{staffListUrl}/{newStaff.GetProperty("id").GetGuid()}")).StatusCode);
+            Assert.Single((await Read(await staff.GetAsync(staffListUrl))).EnumerateArray());
             var guest = await Read(await staff.PostAsJsonAsync($"{path}/guests", new { name = "Smith", idNumber = "  GHA-00123  " }));
             var guestId = guest.GetProperty("id").GetGuid();
             var details = await Read(await staff.GetAsync($"{path}/guests/{guestId}"));
             Assert.Equal("GHA-00123", details.GetProperty("idNumber").GetString());
+            Assert.Single((await Read(await staff.GetAsync($"{path}/guests?search=Smith"))).EnumerateArray());
+            Assert.Empty((await Read(await staff.GetAsync($"{path}/guests?search=No%20Match"))).EnumerateArray());
+            Assert.Single((await Read(await staff.GetAsync($"{path}/guests?search=%20sMiTh%20"))).EnumerateArray());
             var directoryListing = await Read(await staff.GetAsync($"{path}/guests"));
             Assert.False(Assert.Single(directoryListing.EnumerateArray()).TryGetProperty("idNumber", out _));
             Assert.Equal(HttpStatusCode.NoContent, (await staff.PutAsJsonAsync($"{path}/guests/{guestId}",
@@ -72,6 +91,7 @@ public sealed class HotelApiTests
             Assert.Equal(0, initialReport.GetProperty("available").GetInt32());
             Assert.Equal(HttpStatusCode.Forbidden, (await staff.GetAsync(
                 $"/api/v1/properties/{other}/reports/occupancy?arrival=2026-12-03&departure=2026-12-04")).StatusCode);
+            Assert.Empty((await Read(await staff.GetAsync($"{path}/rooms"))).EnumerateArray());
             var room = await Read(await staff.PostAsJsonAsync($"{path}/rooms", new { number = "101", type = "Double", capacity = 2, rate = 35000, description = "  Garden view  " }));
             Assert.Equal("Garden view", room.GetProperty("description").GetString());
             var cachedReport = await Read(await staff.GetAsync(reportUrl));
@@ -80,6 +100,11 @@ public sealed class HotelApiTests
                 $"{path}/reports/occupancy?arrival=2026-12-04&departure=2026-12-05"));
             Assert.Equal(1, nextDayReport.GetProperty("available").GetInt32());
             var roomId = room.GetProperty("id").GetString();
+            Assert.Empty((await Read(await staff.GetAsync($"{path}/rooms?search=No%20Match"))).EnumerateArray());
+            var matchingRooms = await Read(await staff.GetAsync($"{path}/rooms?search=%20101%20dOuBlE%20"));
+            Assert.Equal(roomId, Assert.Single(matchingRooms.EnumerateArray()).GetProperty("id").GetString());
+            Assert.Single((await Read(await staff.GetAsync($"{path}/rooms"))).EnumerateArray());
+
             Assert.Equal(HttpStatusCode.NoContent, (await staff.PutAsJsonAsync($"{path}/rooms/{roomId}",
                 new { number = "101", type = "Double", capacity = 2, rate = 35000, description = "Garden view and balcony" })).StatusCode);
             var rooms = await Read(await staff.GetAsync($"{path}/rooms"));

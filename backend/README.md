@@ -142,3 +142,9 @@ If no System Administrator can sign in, an authorized database operator can issu
 ### Occupancy report cache
 
 Occupancy report results are cached in API process memory for up to 30 seconds per hotel and date range. The API checks hotel access on every request, including cache hits. Recent booking or room changes can take up to 30 seconds to appear in the report. Each Azure Web App instance has its own cache.
+
+### Directory cache
+
+The platform hotel and user lists and each hotel's rooms, guest and staff lists use a bounded, process-local memory cache with a 12-hour expiration. Guest search and platform user search and pagination are part of the cache key. Room search filters the cached hotel room list by room number or type. Authorization is checked before every lookup. Successful API writes invalidate the affected lists, including guest creation during reservations and room status changes at checkout.
+
+For deployments with multiple API instances or direct database edits, set `Caching__DirectoriesEnabled=false` on the Web App to keep directory reads live across all instances. In-memory invalidation only reaches the process that handled the write.

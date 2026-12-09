@@ -1,3 +1,4 @@
+using Hms.Api.Caching;
 using Hms.Api.Contracts;
 using Hms.Api.Data;
 using Hms.Api.Security;
@@ -9,7 +10,7 @@ namespace Hms.Api.Controllers;
 
 [ApiController, Authorize]
 [Route("api/v1/properties/{hotelId:guid}/guests")]
-public sealed class GuestsController(HotelDatabase database, TenantAccess access) : ControllerBase
+public sealed class GuestsController(HotelDatabase database, TenantAccess access, DirectoryCache cache) : ControllerBase
 {
     private Task<bool> CanManage(Guid hotelId) => access.Allows(User, hotelId, "Administrator", "Manager", "FrontDesk");
 
@@ -18,14 +19,14 @@ public sealed class GuestsController(HotelDatabase database, TenantAccess access
     public async Task<IActionResult> List(Guid hotelId, string? search)
     {
         if (!await CanManage(hotelId)) return Forbid();
-        var profiles = database.Guests.Where(row => row.HotelId == hotelId);
-        if (!string.IsNullOrWhiteSpace(search))
+        var term = search?.Trim().ToUpperInvariant() ?? "";
+        return Ok(await cache.ReadAsync(DirectoryRegion.Guests(hotelId), () =>
         {
-            var term = search.Trim().ToUpperInvariant();
-            profiles = profiles.Where(row => row.Name.ToUpper().Contains(term));
-        }
-        return Ok(await profiles.OrderBy(row => row.Name).ThenBy(row => row.Id).Take(100)
-            .Select(row => new { row.Id, row.Name, row.Email, row.Phone }).ToListAsync());
+            var profiles = database.Guests.Where(row => row.HotelId == hotelId);
+            if (term.Length > 0) profiles = profiles.Where(row => row.Name.ToUpper().Contains(term));
+            return profiles.OrderBy(row => row.Name).ThenBy(row => row.Id).Take(100)
+                .Select(row => new { row.Id, row.Name, row.Email, row.Phone }).ToListAsync();
+        }, term));
     }
 
     [HttpGet("{guestId:guid}")]
@@ -62,6 +63,7 @@ public sealed class GuestsController(HotelDatabase database, TenantAccess access
         var profile = new GuestProfile(hotelId, Guid.NewGuid(), input.Name.Trim(), input.Email, input.Phone, input.Preferences, input.MarketingOptIn, NormalizeIdNumber(input.IdNumber));
         database.Guests.Add(profile);
         await database.SaveChangesAsync();
+        cache.Invalidate(DirectoryRegion.Guests(hotelId));
         return Ok(profile);
     }
 
@@ -79,6 +81,7 @@ public sealed class GuestsController(HotelDatabase database, TenantAccess access
             IdNumber = NormalizeIdNumber(input.IdNumber)
         });
         await database.SaveChangesAsync();
+        cache.Invalidate(DirectoryRegion.Guests(hotelId));
         return NoContent();
     }
 

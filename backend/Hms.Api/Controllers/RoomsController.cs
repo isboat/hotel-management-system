@@ -1,3 +1,4 @@
+using Hms.Api.Caching;
 using System.Data;
 using Hms.Api.Contracts;
 using Hms.Api.Data;
@@ -10,13 +11,19 @@ namespace Hms.Api.Controllers;
 
 [ApiController, Authorize]
 [Route("api/v1/properties/{hotelId:guid}")]
-public sealed class RoomsController(HotelDatabase database, TenantAccess access) : ControllerBase
+public sealed class RoomsController(HotelDatabase database, TenantAccess access, DirectoryCache cache) : ControllerBase
 {
     [HttpGet("rooms")]
-    public async Task<IActionResult> List(Guid hotelId) =>
-        await access.Allows(User, hotelId, "Administrator", "Manager", "FrontDesk", "Housekeeping", "Supervisor")
-            ? Ok(await database.Rooms.Where(row => row.HotelId == hotelId && !row.Archived).OrderBy(row => row.Number).ToListAsync())
-            : Forbid();
+    public async Task<IActionResult> List(Guid hotelId, string? search)
+    {
+        if (!await access.Allows(User, hotelId, "Administrator", "Manager", "FrontDesk", "Housekeeping", "Supervisor"))
+            return Forbid();
+        var rooms = await cache.ReadAsync(DirectoryRegion.Rooms(hotelId), () => database.Rooms.AsNoTracking()
+            .Where(row => row.HotelId == hotelId && !row.Archived).OrderBy(row => row.Number).ToListAsync());
+        var term = search?.Trim();
+        return Ok(string.IsNullOrEmpty(term) ? rooms : rooms.Where(room =>
+            $"{room.Number} {room.Type}".Contains(term, StringComparison.OrdinalIgnoreCase)).ToList());
+    }
 
     [HttpPost("rooms")]
     [AuditAction("added a room", "add a room")]
@@ -27,6 +34,7 @@ public sealed class RoomsController(HotelDatabase database, TenantAccess access)
         database.Rooms.Add(room);
         try { await database.SaveChangesAsync(); }
         catch (DbUpdateException) { return Conflict("Room number is already in use."); }
+        cache.Invalidate(DirectoryRegion.Rooms(hotelId));
         return Ok(room);
     }
 
@@ -53,7 +61,9 @@ public sealed class RoomsController(HotelDatabase database, TenantAccess access)
             return Conflict("The room or room number changed concurrently.");
         }
         await transaction.CommitAsync();
-        return updated == 0 ? NotFound() : NoContent();
+        if (updated == 0) return NotFound();
+        cache.Invalidate(DirectoryRegion.Rooms(hotelId));
+        return NoContent();
     }
 
     [HttpDelete("rooms/{roomId:guid}")]
@@ -72,6 +82,7 @@ public sealed class RoomsController(HotelDatabase database, TenantAccess access)
         try { await database.SaveChangesAsync(); }
         catch (DbUpdateException) { return Conflict("The room changed concurrently."); }
         await transaction.CommitAsync();
+        cache.Invalidate(DirectoryRegion.Rooms(hotelId));
         return NoContent();
     }
 
@@ -85,7 +96,9 @@ public sealed class RoomsController(HotelDatabase database, TenantAccess access)
             return Forbid();
         var updated = await database.Rooms.Where(row => row.HotelId == hotelId && row.Id == roomId && !row.Archived)
             .ExecuteUpdateAsync(set => set.SetProperty(row => row.Status, input.Status));
-        return updated == 0 ? NotFound() : NoContent();
+        if (updated == 0) return NotFound();
+        cache.Invalidate(DirectoryRegion.Rooms(hotelId));
+        return NoContent();
     }
 
     private Task<bool> CanManageMaintenance(Guid hotelId) =>
