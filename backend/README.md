@@ -148,3 +148,11 @@ Occupancy report results are cached in API process memory for up to 30 seconds p
 The platform hotel and user lists and each hotel's rooms, guest and staff lists use a bounded, process-local memory cache with a 12-hour expiration. Guest search and platform user search and pagination are part of the cache key. Room search filters the cached hotel room list by room number or type. Authorization is checked before every lookup. Successful API writes invalidate the affected lists, including guest creation during reservations and room status changes at checkout.
 
 For deployments with multiple API instances or direct database edits, set `Caching__DirectoriesEnabled=false` on the Web App to keep directory reads live across all instances. In-memory invalidation only reaches the process that handled the write.
+
+### Azure SQL keep-alive
+
+When `ConnectionStrings__Hotel` is configured, the API sends `SELECT 1` at startup and every five minutes. The service uses the API's existing database connection configuration and logs a warning if the query fails. It tries again at the next interval.
+
+Enable **Always On** under **App Service → Configuration → General settings** if your App Service plan supports it. The keep-alive runs while the API process is active. Restarts and deployments can interrupt the pings.
+
+Set `DatabaseKeepAlive__Enabled=false` in App Service to turn it off. Set `DatabaseKeepAlive__IntervalMinutes` to a positive whole number to override the five-minute interval. Keep it shorter than the database's idle auto-pause delay. Keeping Azure SQL active can consume free compute and incur charges after the allowance is used.

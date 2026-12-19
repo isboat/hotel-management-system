@@ -4,6 +4,7 @@ using System.Threading.RateLimiting;
 using Hms.Api.Caching;
 using Hms.Api.Data;
 using Hms.Api.Security;
+using Hms.Api.Services;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
@@ -27,6 +28,14 @@ builder.Services.AddSingleton(services =>
         throw new InvalidOperationException("Jwt__Key must contain at least 32 bytes.");
     return new SymmetricSecurityKey(Encoding.UTF8.GetBytes(signingKey));
 });
+if (!string.IsNullOrWhiteSpace(builder.Configuration.GetConnectionString("Hotel")) &&
+    builder.Configuration.GetValue("DatabaseKeepAlive:Enabled", true))
+{
+    if (builder.Configuration.GetValue("DatabaseKeepAlive:IntervalMinutes", 5) <= 0)
+        throw new InvalidOperationException("DatabaseKeepAlive__IntervalMinutes must be a positive whole number.");
+    builder.Services.AddHostedService<DatabaseKeepAliveService>();
+}
+
 builder.Services.AddMemoryCache();
 builder.Services.AddSingleton<DirectoryCache>();
 builder.Services.AddScoped<TenantAccess>();
